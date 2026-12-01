@@ -309,6 +309,11 @@ select.field { padding: 0 8px; }
   align-self: flex-end; max-width: 88%; background: var(--field); border-radius: 14px 14px 4px 14px; padding: 8px 12px;
   white-space: pre-wrap; display: flex; flex-direction: column; gap: 8px;
 }
+/* a follow-up waiting for the current turn to end */
+.agent-queued { background: transparent; border: 1px dashed var(--line, currentColor); color: var(--muted); }
+.agent-queued-meta { display: flex; gap: 10px; align-items: center; justify-content: flex-end; font-size: 11px; white-space: normal; }
+.agent-queued-meta span { margin-right: auto; }
+.agent-queued-meta button { white-space: nowrap; }
 .agent-reply { line-height: 1.5; }
 .agent-reply p, .agent-reply ul { margin: 0 0 8px; }
 .agent-reply ul { padding-left: 18px; }

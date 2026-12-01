@@ -140,7 +140,7 @@ function withOverrides(processFile: string, overrides: Toml, out: string): strin
  * The CLI crashes on a multi-filament object without filament colours and a flush table;
  * the colours only matter for purging, not for which slot prints.
  */
-export function multiFilament(processFile: string, filament: string, colors: string[], out: string): [string, string[]] {
+export function multiFilament(processFile: string, filament: string, colors: string[], out: string, tower?: [string, string]): [string, string[]] {
   const base = JSON.parse(fs.readFileSync(filament, "utf8"));
   const files = colors.map((color, i) => {
     const f = path.join(out, `filament-${i + 1}.json`);
@@ -153,9 +153,10 @@ export function multiFilament(processFile: string, filament: string, colors: str
   proc.flush_volumes_vector = Array(2 * n).fill("140");
   // the first layer goes down in [parts] order (Orca otherwise picks, e.g. the disc before its inlay)
   proc.first_layer_print_sequence = Array.from({ length: n }, (_, i) => String(i + 1));
-  // the prime tower goes in the back-right corner that parts3mf.grid() keeps clear
-  proc.wipe_tower_x = [String(parts3mf.TOWER[0] + 12)];
-  proc.wipe_tower_y = [String(parts3mf.TOWER[1] + 12)];
+  // the prime tower goes in the back-right corner that parts3mf.grid() keeps clear, unless the job
+  // puts it elsewhere (a layout that already fills that corner)
+  proc.wipe_tower_x = [tower?.[0] ?? String(parts3mf.TOWER[0] + 12)];
+  proc.wipe_tower_y = [tower?.[1] ?? String(parts3mf.TOWER[1] + 12)];
   const f = path.join(out, "process.json");
   fs.writeFileSync(f, JSON.stringify(proc));
   return [f, files];
@@ -380,6 +381,9 @@ export async function sliceJob(file: string, o: SliceOptions, log: Log): Promise
     let processFile = withOverrides(p.process, overrides, out);
     let filaments = [p.filament];
     const parts: Record<string, string> | undefined = job.parts;
+    // a job's [overrides.process] wipe_tower_x and wipe_tower_y move the prime tower
+    const tower = overrides.wipe_tower_x !== undefined && overrides.wipe_tower_y !== undefined
+      ? [String(overrides.wipe_tower_x), String(overrides.wipe_tower_y)] as [string, string] : undefined;
     if (parts && Object.keys(parts).length) {
       if (ext !== ".scad") throw fail("[parts] needs an OpenSCAD model (each part renders with -D part=...)");
       const rendered: [string, string, number][] = [];
@@ -387,7 +391,7 @@ export async function sliceJob(file: string, o: SliceOptions, log: Log): Promise
         rendered.push([name, await renderScad(model, path.join(out, `part-${name}.stl`), { ...job.scad, part: `"${name}"` }, log), oneColor ? 1 : i + 1]);
       }
       model = parts3mf.write(rendered, path.join(out, "model.3mf"), job.name, perPlate);
-      if (!oneColor) [processFile, filaments] = multiFilament(processFile, p.filament, Object.values(parts).map(String), out);
+      if (!oneColor) [processFile, filaments] = multiFilament(processFile, p.filament, Object.values(parts).map(String), out, tower);
     } else if (ext === ".scad" || ext === ".py") {
       const stl = ext === ".scad"
         ? await renderScad(model, path.join(out, "model.stl"), job.scad ?? {}, log)
@@ -397,7 +401,7 @@ export async function sliceJob(file: string, o: SliceOptions, log: Log): Promise
       let colors = [...new Set((job.members as [Toml, number][]).map(([m]) => hexFor(String(m.color))))];
       [model, plate] = mergePlate(job, colors, out, oneColor);
       colors = oneColor ? colors.slice(0, 1) : colors;
-      if (colors.length > 1) [processFile, filaments] = multiFilament(processFile, p.filament, colors, out);
+      if (colors.length > 1) [processFile, filaments] = multiFilament(processFile, p.filament, colors, out, tower);
     } else if (ext === ".3mf") {
       [model, plate] = singleFilament(model, path.join(out, "model.3mf"), job.object, job.fill_base);
     }
