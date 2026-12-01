@@ -19,6 +19,8 @@ export type Entry =
   | { role: "tool"; label: string; ok: boolean | null; id: string }
   | { role: "note"; text: string; error?: boolean };
 
+export interface Queued { id: string; text: string; uploads: string[] }
+
 export interface AgentSession {
   id: string;
   kind: "edit" | "new";
@@ -27,6 +29,7 @@ export interface AgentSession {
   claudeSessionId: string | null;
   transcript: Entry[];
   running: boolean;
+  queue?: Queued[]; // follow-ups sent while Claude works: the next turn, all together, once this one ends
   turns: number;
   cost: number;
   createdAt: number;
@@ -40,6 +43,7 @@ fs.mkdirSync(DIR, { recursive: true });
 const sessions = new Map<string, AgentSession>();
 const children = new Map<string, ChildProcess>();
 const stopping = new Set<string>(); // sessions the user stopped: not an error
+const interrupts = new Map<string, Queued>(); // "Send now": goes as soon as the stopped turn ends
 
 const fail = (message: string, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 
@@ -53,7 +57,8 @@ function scratchDir(id: string) {
 }
 
 function save(s: AgentSession) {
-  fs.writeFileSync(path.join(DIR, `${s.id}.json`), JSON.stringify({ ...s, running: false }, null, 2));
+  // a restart ends the turn, and a queue would wait on it for ever
+  fs.writeFileSync(path.join(DIR, `${s.id}.json`), JSON.stringify({ ...s, running: false, queue: [] }, null, 2));
 }
 
 let pending: NodeJS.Timeout | null = null;
@@ -95,6 +100,15 @@ export function latestFor(modelId: string): AgentSession | null {
 
 function jobFor(modelId: string) {
   return listJobs().find((j) => j.model.startsWith(`models/${modelId}/`))?.name ?? null;
+}
+
+/**
+ * The job files Claude may write for a model: the ones it has (a multi-part model has one per
+ * part), its own name, and new parts named after it (jobs/<model>-<part>.toml). As globs.
+ */
+function jobFiles(modelId: string): string[] {
+  const own = listJobs().filter((j) => j.file.startsWith("jobs/") && j.model.startsWith(`models/${modelId}/`)).map((j) => j.file);
+  return [...new Set([...own, `jobs/${modelId}.toml`, `jobs/${modelId}-*.toml`])];
 }
 
 export function createSession(kind: "edit" | "new", modelId?: string): AgentSession {
@@ -145,10 +159,10 @@ export function uploadPath(id: string, name: string) {
 
 function scopePaths(s: AgentSession): string[] {
   if (!s.modelId) return [];
-  const paths = [`models/${s.modelId}`];
-  const job = s.job ?? (s.kind === "new" ? s.modelId : null); // a new model's job is named after it
-  if (job) paths.push(`jobs/${job}.toml`);
-  return paths;
+  // every job file of the model (new ones a turn adds are removed on undo; see undo())
+  const jobs = jobFiles(s.modelId).filter((f) => !f.includes("*"));
+  if (s.job) jobs.push(`jobs/${s.job}.toml`);
+  return [`models/${s.modelId}`, ...new Set(jobs)];
 }
 
 /** Whether Claude is working on this model right now. */
@@ -304,6 +318,13 @@ OpenSCAD conventions (the app depends on these):
   ([parts] then \`<name> = "<colour>"\` lines; filament 1, 2, ...): each layer starts with the first, so put a face-down inlay first. The app renders each part with -D part="<name>"
   and slices them as one object. Keep colour where it's seen: for a face inlay printed face down, one or two layers
   (0.2-0.4 mm) is enough and saves filament swaps.
+- Separate pieces (printed one at a time or on separate beds: a pot and its plant, two halves too big for one bed,
+  a set of game boards) are PARTS: one job file each, never a parameter that switches which piece prints. The app lists a
+  model's labelled jobs as its parts, each sliced and printed on its own. A part's job is the template job plus
+  \`label = "<Name>"\` under its name and a [scad] table (for a nurb part, [params]) setting what picks it, e.g. \`side = 2\`.
+  Name them jobs/<model>-<part>.toml; jobs/<model>.toml, if there is one, becomes one of them (add its label) since you
+  can't delete files. Labels ending in a number make a row ("Pot 1", "Pot 2"); other labels get a button each. Each part
+  has its own color, or its own [parts] when it is multi-colour.
 - End with an echo of the overall size, e.g. echo(str("Size ", W, " x ", D, " x ", H, " mm")).
 - Throwaway files (test renders, PNG previews, experiments) go in ${scratchDir(s.id)}/, never /tmp or anywhere else:
   only that folder and the model's own files are writable. Write files with the Write tool, not shell redirects.
@@ -345,7 +366,7 @@ its parameters, each with a \`name: what it moves\` line in the docstring (the a
 \`upright\` (False lays it out to print, True stands it as used) the same way the OpenSCAD models do. ${m}/parts/${part}.md is its
 card: keep the design notes there current, never hand-edit the AUTO block. ${m}/measurements.toml records where each fitted
 dimension came from.${s.job ? ` Its job file is jobs/${s.job}.toml (parameter overrides go in its [params] table).` : ""}
-Change only files in ${m}/${s.job ? ` and jobs/${s.job}.toml` : ""}.
+Change only files in ${m}/ and the model's job files (jobs/${s.modelId}*.toml${s.job && !s.job.startsWith(s.modelId!) ? `, jobs/${s.job}.toml` : ""}).
 Tools, always through the wrapper (run from your working folder, one command per call):
 - ${NURB_WRAPPER} ${m} rules                    the design doctrine; read it before a non-trivial change
 - ${NURB_WRAPPER} ${m} api                      what \`from nurb import *\` provides, with signatures
@@ -361,7 +382,8 @@ Make the change the user asks for, keep the parameters editable, check it, then 
   if (s.kind === "edit" || drawn) {
     return `${common}
 
-You are editing the model in models/${s.modelId}/${s.job ? ` (its job file is jobs/${s.job}.toml)` : ""}. Change only those files.
+You are editing the model in models/${s.modelId}/. Its job files: ${jobFiles(s.modelId!).filter((f) => !f.includes("*")).filter((f) => fs.existsSync(path.join(DATA, f))).join(", ") || "none yet"}.
+Change only those files and new part jobs (jobs/${s.modelId}-<part>.toml).
 Make the change the user asks for, keep the parameter block editable, render to verify, then summarize what changed in a sentence or two
 (mention new or changed parameters by name).`;
   }
@@ -373,7 +395,8 @@ what it's for, what it must fit (key dimensions, in the user's units), and anyth
 and say what you're assuming. Then create:
 - models/${s.modelId}/${s.modelId}.scad
 - models/${s.modelId}/SOURCE.md     (replace the placeholder: "# <Title>", then bullets: what it is, key dimensions, "Designed in Print Bay with Claude")
-- jobs/${s.modelId}.toml            exactly this, with enable_support = "1" only if it truly needs supports:
+- jobs/${s.modelId}.toml            exactly this, with enable_support = "1" only if it truly needs supports
+                                    (several separate pieces: one job per part instead, as above):
 ${jobTemplate(s.modelId!)}
 Render to verify, then tell the user it's ready and what they can tweak.`;
 }
@@ -383,8 +406,9 @@ function allowedTools(s: AgentSession): string[] {
     `Bash(${CHECK_CLI}:*)`, `Bash(${NURB_WRAPPER}:*)`]; // nurb parts (see scripts/nurb)
   read.push(`Edit(/${scratchDir(s.id)}/**)`); // Edit rules cover Write too
   const m = `models/${s.modelId}`;
-  if (s.kind === "edit") return [...read, `Edit(${m}/**)`, ...(s.job ? [`Edit(jobs/${s.job}.toml)`] : [])];
-  return [...read, `Edit(${m}/**)`, `Edit(jobs/${s.modelId}.toml)`];
+  const jobs = jobFiles(s.modelId!);
+  if (s.job) jobs.push(`jobs/${s.job}.toml`);
+  return [...read, `Edit(${m}/**)`, ...[...new Set(jobs)].map((f) => `Edit(${f})`)];
 }
 
 function toolLabel(name: string, input: any): string {
@@ -404,9 +428,13 @@ function toolLabel(name: string, input: any): string {
 /** `shown` replaces the text in the transcript (for canned prompts like reviews). */
 export function send(id: string, text: string, uploads: string[] = [], shown?: string): AgentSession {
   const s = getSession(id);
-  if (s.running) throw fail("Claude is still working on the last message", 409);
   if (!text.trim() && !uploads.length) throw fail("Say what to change");
   const files = uploads.map((u) => uploadPath(s.id, u));
+  if (s.running) { // a follow-up: it goes once this turn ends
+    s.queue = [...(s.queue ?? []), { id: randomUUID().slice(0, 8), text, uploads }];
+    emit(s, true);
+    return s;
+  }
 
   s.turns++;
   s.transcript.push({ role: "user", text: shown ?? text, uploads });
@@ -437,6 +465,7 @@ export function send(id: string, text: string, uploads: string[] = [], shown?: s
         s.transcript.push({ role: "note", error: true, text: `Couldn't create the model: ${(err as Error).message}` });
         save(s);
         emit(s, true);
+        drain(s);
         return;
       }
       emit(s, true);
@@ -486,7 +515,11 @@ function attachModels(s: AgentSession, models: string[]): string {
       const m = importThreemf(file, path.join(dir, stl));
       const mm = (v: number) => Math.round(v * 10) / 10;
       return `- ${rel}: ${m.size.map(mm).join(" x ")} mm (X x Y x Z), ${m.pieces} piece${m.pieces === 1 ? "" : "s"}, ${m.triangles} triangles` +
-        `${m.objects.length ? `, objects: ${m.objects.join(", ")}` : ""}. As an STL: models/${s.modelId}/${stl}, spanning [${m.min.map(mm).join(", ")}] to [${m.max.map(mm).join(", ")}].`;
+        `${m.objects.length ? `, objects: ${m.objects.join(", ")}` : ""}. As an STL: models/${s.modelId}/${stl}, spanning [${m.min.map(mm).join(", ")}] to [${m.max.map(mm).join(", ")}].` +
+        (m.byFilament.length ? `\n  It prints in ${m.byFilament.length} filaments; each one's shapes are also on their own, in the same coordinates: ` +
+          m.byFilament.map((f) => `${path.basename(f.file)} (filament ${f.filament}${f.colour ? `, ${f.colour}` : ""}, ${f.triangles} triangles)`).join(", ") +
+          `.\n  Keep the colours: import those instead of the one STL, one per \`part\`, and list them in the job's [parts] with those colours` +
+          ` (rename the files by colour if that reads better). A piece printed on its own still gets its own job, with only its colours.` : "");
     } catch (err) {
       return `- ${rel}: couldn't read its meshes (${(err as Error).message}).`;
     }
@@ -575,13 +608,18 @@ function run(s: AgentSession, prompt: string) {
   const finish = (note?: Entry) => {
     if (!s.running) return;
     children.delete(s.id);
-    if (stopping.delete(s.id)) note = { role: "note", text: "Stopped." };
+    const stopped = stopping.delete(s.id);
+    const next = interrupts.get(s.id);
+    interrupts.delete(s.id);
+    if (stopped) note = { role: "note", text: next ? "Interrupted." : "Stopped." };
     s.running = false;
     if (note) s.transcript.push(note);
     if (s.modelId && !s.job) s.job = jobFor(s.modelId);
     save(s);
     emit(s, true);
     publish("models", null);
+    if (next) sendQueued(s, [next]); // the rest stay queued for after it
+    else if (!stopped) drain(s); // (stop() handed the queue back to the user)
   };
   child.on("error", (err) => finish({ role: "note", error: true,
     text: `Couldn't start Claude Code (${CLAUDE}): ${err.message}. Install it or set CLAUDE to its path.` }));
@@ -603,6 +641,7 @@ function run(s: AgentSession, prompt: string) {
 export async function review(id: string): Promise<AgentSession> {
   const s = getSession(id);
   if (!s.modelId) throw fail("Reviews run on an existing model", 400);
+  if (s.running) throw fail("Claude is still working on the last message", 409);
   let findings = "Couldn't run the checks; run them yourself first.";
   try {
     const r = await checkModel(s.modelId);
@@ -627,7 +666,56 @@ ${findings}
 }
 
 export function stop(id: string) {
+  const s = getSession(id);
   const child = children.get(id);
   if (child) { stopping.add(id); child.kill("SIGTERM"); }
-  return getSession(id);
+  interrupts.delete(id); // a plain Stop wins over an earlier "Send now"
+  // queued follow-ups don't go: the app puts them back in the message box
+  if (s.queue?.length) { s.queue = []; emit(s, true); }
+  return s;
+}
+
+/** Take back a follow-up before it goes. */
+export function unqueue(id: string, queued: string) {
+  const s = getSession(id);
+  s.queue = (s.queue ?? []).filter((q) => q.id !== queued);
+  emit(s, true);
+  return s;
+}
+
+/** Stop the turn and send this follow-up straight away. */
+export function sendNow(id: string, queued: string) {
+  const s = getSession(id);
+  const q = (s.queue ?? []).find((x) => x.id === queued);
+  if (!q) throw fail("That message has already gone", 404);
+  s.queue = s.queue!.filter((x) => x !== q);
+  const child = children.get(id);
+  if (!child || !s.running) {
+    emit(s, true);
+    sendQueued(s, [q]);
+    return s;
+  }
+  interrupts.set(id, q);
+  stopping.add(id);
+  child.kill("SIGTERM");
+  emit(s, true);
+  return s;
+}
+
+/** Send what was queued while the last turn ran, as one message. */
+function drain(s: AgentSession) {
+  const queue = s.queue ?? [];
+  if (!queue.length || s.running) return;
+  s.queue = [];
+  sendQueued(s, queue);
+}
+
+function sendQueued(s: AgentSession, queue: Queued[]) {
+  try {
+    send(s.id, queue.map((q) => q.text.trim()).filter(Boolean).join("\n\n"), queue.flatMap((q) => q.uploads));
+  } catch (err) {
+    s.transcript.push({ role: "note", error: true, text: `Couldn't send your follow-up: ${(err as Error).message}` });
+    save(s);
+    emit(s, true);
+  }
 }

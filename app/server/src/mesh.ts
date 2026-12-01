@@ -57,11 +57,37 @@ export function threemfPieces(src: string, object?: string): number {
 }
 
 /**
+ * The filament (extruder, from 1) Metadata/model_settings.config gives each object and each of
+ * its parts: "<object id>" and "<object id>/<part id>". Modifiers and other non-model parts are null.
+ */
+function filamentsOf(zip: Record<string, Uint8Array>): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  const config = zip["Metadata/model_settings.config"];
+  if (!config) return out;
+  for (const o of strFromU8(config).matchAll(/<object id="(\d+)">([\s\S]*?)<\/object>/g)) {
+    const own = Number(o[2].split("<part")[0].match(/key="extruder" value="(\d+)"/)?.[1] ?? 1);
+    out.set(o[1], own);
+    for (const p of o[2].matchAll(/<part id="(\d+)" subtype="([a-z_]+)">([\s\S]*?)<\/part>/g))
+      out.set(`${o[1]}/${p[1]}`, p[2] === "normal_part" ? Number(p[3].match(/key="extruder" value="(\d+)"/)?.[1] ?? own) : null);
+  }
+  return out;
+}
+
+/**
  * The 3MF's build, placed as the file lays it out; with `object`, only the object of that name.
  * Modifier, support and other non-model volumes are left out.
  */
 export function threemfToStl(src: string, dest: string, object?: string, fill?: { radius: number; height: number }): Vec[][] {
+  const { triangles } = threemfBuild(src, object);
+  if (fill && triangles.length) triangles.push(...baseFill(triangles, fill));
+  writeStl(triangles, dest);
+  return triangles;
+}
+
+/** The build's triangles, as threemfToStl places them, and the filament each prints in (from 1). */
+function threemfBuild(src: string, object?: string): { triangles: Vec[][]; filament: number[] } {
   const files = unzipSync(fs.readFileSync(src), { filter: (f) => f.name.endsWith(".model") || f.name === "Metadata/model_settings.config" });
+  const filaments = filamentsOf(files);
   const only = namedObjects(files, object);
   const objects = new Map<string, Obj3mf>(); // "<file>#<id>"
   let root = "";
@@ -85,27 +111,31 @@ export function threemfToStl(src: string, dest: string, object?: string, fill?: 
     }
   }
   const triangles: Vec[][] = [];
-  const emit = (key: string, m: Mat, depth = 0) => {
+  const filament: number[] = [];
+  // a build item's filament is its object's; a part (a component of it) can have its own
+  const emit = (key: string, m: Mat, ext: number | null, item?: string, depth = 0) => {
     const o = objects.get(key);
-    if (!o || o.type !== "model" || depth > 8) return;
+    if (!o || o.type !== "model" || depth > 8 || ext === null) return;
     const verts = o.verts.map((v) => apply(m, v));
-    for (const t of o.tris) triangles.push([verts[t[0]], verts[t[1]], verts[t[2]]]);
+    for (const t of o.tris) { triangles.push([verts[t[0]], verts[t[1]], verts[t[2]]]); filament.push(ext); }
     const file = key.split("#")[0];
-    for (const c of o.components) emit(`${c.path ?? file}#${c.id}`, compose(c.m, m), depth + 1);
+    for (const c of o.components) {
+      const own = item ? filaments.get(`${item}/${c.id}`) : undefined;
+      emit(`${c.path ?? file}#${c.id}`, compose(c.m, m), own === undefined ? ext : own, undefined, depth + 1);
+    }
   };
   const rootXml = root ? strFromU8(files[root.slice(1)]) : "";
   const items = [...rootXml.matchAll(/<item\b([^>]*?)\/?>/g)];
   if (items.length) {
     for (const it of items) {
-      if (only && !only.has(it[1].match(/\bobjectid="([^"]*)"/)![1])) continue;
-      emit(`${root}#${it[1].match(/\bobjectid="([^"]*)"/)![1]}`, parseMat(it[1].match(/\btransform="([^"]*)"/)?.[1]));
+      const id = it[1].match(/\bobjectid="([^"]*)"/)![1];
+      if (only && !only.has(id)) continue;
+      emit(`${root}#${id}`, parseMat(it[1].match(/\btransform="([^"]*)"/)?.[1]), filaments.get(id) ?? 1, id);
     }
   } else {
-    for (const [key, o] of objects) if (!o.components.length) emit(key, IDENTITY);
+    for (const [key, o] of objects) if (!o.components.length) emit(key, IDENTITY, 1);
   }
-  if (fill && triangles.length) triangles.push(...baseFill(triangles, fill));
-  writeStl(triangles, dest);
-  return triangles;
+  return { triangles, filament };
 }
 
 /**
@@ -113,8 +143,18 @@ export function threemfToStl(src: string, dest: string, object?: string, fill?: 
  * out), with what Claude needs to know about it: its size, where it sits and its objects' names.
  */
 export function importThreemf(src: string, dest: string) {
-  const tris = threemfToStl(src, dest);
+  const { triangles: tris, filament } = threemfBuild(src);
   if (!tris.length) throw Object.assign(new Error(`${path.basename(src)} has no printable objects`), { statusCode: 400 });
+  writeStl(tris, dest);
+  // several filaments: each one's shapes on their own too, <stem>-<n>.stl, in the same coordinates,
+  // so a model built on it can keep the colours as [parts]
+  const used = [...new Set(filament)].sort((a, b) => a - b);
+  const colours = threemfColours(src);
+  const byFilament = used.length < 2 ? [] : used.map((n) => {
+    const file = dest.replace(/\.stl$/, `-${n}.stl`);
+    writeStl(tris.filter((_, i) => filament[i] === n), file);
+    return { filament: n, file, colour: colours[n - 1] ?? null, triangles: filament.filter((f) => f === n).length };
+  });
   const min: Vec = [Infinity, Infinity, Infinity], max: Vec = [-Infinity, -Infinity, -Infinity];
   for (const t of tris) for (const v of t) for (let c = 0; c < 3; c++) { min[c] = Math.min(min[c], v[c]); max[c] = Math.max(max[c], v[c]); }
   const files = unzipSync(fs.readFileSync(src), { filter: (f) => f.name.endsWith(".model") || f.name === "Metadata/model_settings.config" });
@@ -123,7 +163,16 @@ export function importThreemf(src: string, dest: string) {
   // Bambu and Orca name objects in model_settings.config; others in the object's name attribute
   const named = [...config.matchAll(/<object id="\d+">\s*<metadata key="name" value="([^"]*)"/g)].map((m) => m[1]);
   const names = named.length ? named : [...xml.matchAll(/<object\b[^>]*\bname="([^"]*)"/g)].map((m) => m[1]);
-  return { triangles: tris.length, min, max, size: max.map((v, c) => v - min[c]) as Vec, objects: [...new Set(names)], pieces: threemfPieces(src) };
+  return { triangles: tris.length, min, max, size: max.map((v, c) => v - min[c]) as Vec, objects: [...new Set(names)], pieces: threemfPieces(src), byFilament };
+}
+
+/** The filament colours a Bambu or Orca project 3MF was set up with (filament 1 first). */
+function threemfColours(src: string): string[] {
+  const zip = unzipSync(fs.readFileSync(src), { filter: (f) => f.name === "Metadata/project_settings.config" });
+  try {
+    const c = JSON.parse(strFromU8(zip["Metadata/project_settings.config"]!)).filament_colour;
+    return Array.isArray(c) ? c.map(String) : [];
+  } catch { return []; }
 }
 
 /**
@@ -251,7 +300,9 @@ export function meshFor(modelId: string, opts: { print?: boolean; job?: string }
   const params = job?.scad ?? {};
   const print = Boolean(opts.print) && (src.endsWith(".scad") || src.endsWith(".py"));
   const object = src.endsWith(".3mf") ? job?.object : undefined;
-  const base = object ? `${modelId}.${job!.name}` : modelId; // each part of a multi-part 3MF caches on its own
+  // each part of a multi-part model caches on its own (one 3MF object each, or one .scad with
+  // different [scad] values each), so switching parts doesn't re-render and two renders don't share a name
+  const base = job && (object || model.jobs.length > 1) ? `${modelId}.${job.name}` : modelId;
   const name = print ? `${base}.print` : base;
   const dest = path.join(CACHE, `${name}.stl`);
   const stamp = path.join(CACHE, `${name}.stl.key`);

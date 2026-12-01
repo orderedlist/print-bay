@@ -81,6 +81,7 @@ export interface AgentSession {
   claudeSessionId: string | null;
   transcript: AgentEntry[];
   running: boolean;
+  queue?: { id: string; text: string; uploads: string[] }[]; // follow-ups waiting for this turn to end
   turns: number;
   cost: number;
   createdAt: number;

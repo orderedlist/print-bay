@@ -109,17 +109,40 @@ export function AgentPanel({ session, placeholder, allowUploads, empty, starters
     }
   };
 
+  // while Claude works, a message queues: it goes as the next turn once this one ends
   const send = async () => {
-    if (session.running || (!text.trim() && !uploads.length)) return;
+    if (!text.trim() && !uploads.length) return;
+    // the box empties at once, so what's typed next isn't swept into this message
+    const message = { text, uploads };
+    setText("");
+    setUploads([]);
     try {
-      await api(`${base}/messages`, { method: "POST", json: { text, uploads } });
-      setText("");
-      setUploads([]);
-    } catch (e) { toast((e as Error).message, true); }
+      await api(`${base}/messages`, { method: "POST", json: message });
+    } catch (e) {
+      toast((e as Error).message, true);
+      setText((t) => t || message.text); // put it back, unless something new was typed
+      setUploads((u) => (u.length ? u : message.uploads));
+    }
   };
 
   const call = (action: "stop" | "undo") =>
     api(`${base}/${action}`, { method: "POST" }).catch((e) => toast(e.message, true));
+
+  // stopping drops the queued follow-ups back into the box, to send or change
+  const stop = () => {
+    const queue = session.queue ?? [];
+    if (queue.length) {
+      setText((t) => [...queue.map((q) => q.text.trim()), t.trim()].filter(Boolean).join("\n\n"));
+      setUploads((u) => [...queue.flatMap((q) => q.uploads), ...u]);
+      input.current?.focus();
+    }
+    call("stop");
+  };
+  const unqueue = (queued: string) =>
+    api(`${base}/queue/${queued}`, { method: "DELETE" }).catch((e) => toast(e.message, true));
+  // interrupt Claude and send this one now
+  const sendNow = (queued: string) =>
+    api(`${base}/queue/${queued}/send`, { method: "POST" }).catch((e) => toast(e.message, true));
 
   return (
     <div className={`agent ${dragging ? "agent-drop" : ""}`}
@@ -145,6 +168,21 @@ export function AgentPanel({ session, placeholder, allowUploads, empty, starters
           return <div key={i} className={entry.error ? "agent-note agent-error" : "agent-note"} style={{ whiteSpace: "pre-wrap" }}>{entry.text}</div>;
         })}
         {session.running && <div className="agent-note"><span className="spinner" aria-hidden="true" /> Claude is working…</div>}
+        {(session.queue ?? []).map((q) => (
+          <div key={q.id} className="agent-user agent-queued">
+            {q.uploads.length > 0 && (
+              <div className="agent-photos">{q.uploads.map((u) => is3mf(u)
+                ? <ModelChip key={u} name={u} />
+                : <img key={u} src={`${base}/uploads/${u}`} alt={u.endsWith(".svg") ? "Attached drawing" : "Attached photo"} />)}</div>
+            )}
+            {q.text && <div>{q.text}</div>}
+            <div className="agent-queued-meta">
+              <span>Sends when Claude finishes</span>
+              <button className="link-btn" onClick={() => sendNow(q.id)} title="Stop Claude and send this now">Send now</button>
+              <button className="link-btn" onClick={() => unqueue(q.id)}>Remove</button>
+            </div>
+          </div>
+        ))}
       </div>
 
       <div className="agent-compose">
@@ -168,23 +206,30 @@ export function AgentPanel({ session, placeholder, allowUploads, empty, starters
         )}
         <div className="composer">
           <label className="sr-only" htmlFor={`compose-${session.id}`}>Message Claude</label>
-          <textarea id={`compose-${session.id}`} ref={input} rows={2} value={text} placeholder={placeholder}
+          <textarea id={`compose-${session.id}`} ref={input} rows={2} value={text}
+            placeholder={session.running ? "Add a follow-up; it sends when Claude finishes" : placeholder}
             onChange={(e) => setText(e.target.value)}
             onPaste={allowUploads ? (e) => { const files = [...e.clipboardData.files]; if (files.length) { e.preventDefault(); upload(files); } } : undefined}
-            onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); } }} />
+            // Enter sends, Shift+Enter starts a new line (not while an input method is composing)
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
           {allowUploads && <>
             <input ref={fileInput} type="file" accept="image/*,.svg,.3mf" multiple hidden onChange={(e) => { if (e.target.files) upload(e.target.files); e.target.value = ""; }} />
             <button className="ibtn" onClick={() => fileInput.current?.click()} aria-label="Add photos, SVGs or 3MF models" title="Add photos, SVG drawings or 3MF models">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-8 8" /></svg>
             </button>
           </>}
-          {session.running
-            ? <button className="ibtn filled" onClick={() => call("stop")} aria-label="Stop Claude" title="Stop">
-                <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" /></svg>
-              </button>
-            : <button className="ibtn go" disabled={!text.trim() && !uploads.length} onClick={send} aria-label="Send (⌘↩)" title="Send (⌘↩)">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
-              </button>}
+          {session.running && (
+            <button className="ibtn filled" onClick={stop} aria-label="Stop Claude" title="Stop">
+              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" /></svg>
+            </button>
+          )}
+          {/* while Claude works, it shows once there's something to queue */}
+          {(!session.running || text.trim() || uploads.length > 0) && (
+            <button className="ibtn go" disabled={!text.trim() && !uploads.length} onClick={send}
+              aria-label={session.running ? "Queue follow-up (↩)" : "Send (↩)"} title={session.running ? "Queue follow-up (↩)" : "Send (↩)"}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+            </button>
+          )}
         </div>
         {(session.turns > 0 || (onNewChat && session.transcript.length > 0) || session.cost >= 0.01) && (
           <div className="agent-meta">

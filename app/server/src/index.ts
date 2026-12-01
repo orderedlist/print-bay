@@ -213,6 +213,8 @@ export async function start(opts: StartOptions = {}) {
     agent.send(req.params.id, req.body.text ?? "", req.body.uploads ?? []));
   app.post<{ Params: { id: string } }>("/api/agent/:id/review", async (req) => agent.review(req.params.id));
   app.post<{ Params: { id: string } }>("/api/agent/:id/stop", async (req) => agent.stop(req.params.id));
+  app.delete<{ Params: { id: string; queued: string } }>("/api/agent/:id/queue/:queued", async (req) => agent.unqueue(req.params.id, req.params.queued));
+  app.post<{ Params: { id: string; queued: string } }>("/api/agent/:id/queue/:queued/send", async (req) => agent.sendNow(req.params.id, req.params.queued));
   app.post<{ Params: { id: string } }>("/api/agent/:id/undo", async (req) => agent.undo(req.params.id));
   app.post<{ Params: { id: string }; Body: Buffer }>("/api/agent/:id/uploads", async (req) =>
     ({ name: agent.saveUpload(req.params.id, String(req.headers["content-type"]), req.body, fileName(req.headers["x-file-name"])) }));
