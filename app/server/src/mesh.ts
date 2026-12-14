@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { unzipSync, strFromU8 } from "fflate";
 import { APP_ROOT, CACHE, DATA, NURB_PYTHON, OPENSCAD } from "./config.js";
 import { getModel, getJob, modelTime } from "./jobs.js";
+import { block } from "./parts3mf.js";
 
 const run = promisify(execFile);
 type Vec = [number, number, number];
@@ -195,9 +196,20 @@ function baseFill(tris: Vec[][], { radius, height }: { radius: number; height: n
   return out;
 }
 
-/** Triangles of a binary STL. */
+/**
+ * Triangles of an STL, each as a binary STL's 50-byte record. OpenSCAD writes ASCII unless
+ * asked for binary (a plate of OpenSCAD parts reads its renders here), so both are read.
+ */
 function readBinaryStl(file: string): Buffer[] {
   const buf = fs.readFileSync(file);
+  if (buf.subarray(0, 5).toString() === "solid" && buf.subarray(0, 1024).includes("facet")) {
+    const corners = [...buf.toString("utf8").matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)].map((m) => [Number(m[1]), Number(m[2]), Number(m[3])]);
+    return Array.from({ length: Math.floor(corners.length / 3) }, (_, t) => {
+      const rec = Buffer.alloc(50);
+      for (let v = 0; v < 3; v++) for (let c = 0; c < 3; c++) rec.writeFloatLE(corners[t * 3 + v][c], 12 + v * 12 + c * 4);
+      return rec;
+    });
+  }
   const n = buf.readUInt32LE(80);
   return Array.from({ length: n }, (_, t) => buf.subarray(84 + t * 50, 84 + t * 50 + 50));
 }
@@ -231,14 +243,16 @@ export interface PlatePart {
 }
 
 /**
- * A plate's parts in rows across the bed, for viewing (Orca arranges them for real when it
- * slices). The checks place each part's findings by the same layout (modelchecks.ts).
+ * A plate's parts in rows across the bed, for viewing (Orca arranges a plate of 3MF parts for
+ * real when it slices). A plate of OpenSCAD or nurb parts is laid out by slicer.ts itself, in
+ * parts3mf.block(): that layout is shown as is. The checks place each part's findings by the
+ * same layout (modelchecks.ts).
  */
 export async function plateLayout(modelId: string, plate: { job: string; count: number }[], print: boolean): Promise<PlatePart[]> {
   const parts = await Promise.all(plate.filter((p) => p.count > 0).map(async (p) => ({ ...p, file: await meshFor(modelId, { print, job: p.job }) })));
   const BED = 260, GAP = 10;
   let x = 0, y = 0, row = 0;
-  return parts.map((p) => {
+  const laid = parts.map((p) => {
     const lo: [number, number, number] = [Infinity, Infinity, Infinity], hi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
     for (const t of readBinaryStl(p.file)) for (let v = 0; v < 3; v++) for (let c = 0; c < 3; c++) {
       const n = t.readFloatLE(12 + v * 12 + c * 4);
@@ -253,13 +267,23 @@ export async function plateLayout(modelId: string, plate: { job: string; count: 
     }
     return { ...p, lo, hi, at };
   });
+  const rendered = laid.length && laid.every((p) => /\.(scad|py)$/.test(getJob(p.job).model) && !getJob(p.job).parts.length);
+  if (!rendered) return laid;
+  // as slicer.ts places them: each copy centred on its spot of a block sized for the largest
+  const size = (p: PlatePart, c: number) => p.hi[c] - p.lo[c];
+  const spots = block(Math.max(...laid.map((p) => size(p, 0))), Math.max(...laid.map((p) => size(p, 1))), laid.reduce((n, p) => n + p.count, 0));
+  let k = 0;
+  return laid.map((p) => ({ ...p, at: p.at.map((): [number, number] => {
+    const [cx, cy] = spots[k++];
+    return [cx - size(p, 0) / 2, cy - size(p, 1) / 2];
+  }) }));
 }
 
 async function plateMesh(modelId: string, name: string, plate: { job: string; count: number }[], print: boolean): Promise<string> {
   const parts = await plateLayout(modelId, plate, print);
   const dest = path.join(CACHE, `${modelId}.${name}${print ? ".print" : ""}.stl`);
   const stamp = dest + ".key";
-  const key = JSON.stringify(parts.map((p) => [p.job, p.count, fs.statSync(p.file).mtimeMs]));
+  const key = JSON.stringify(parts.map((p) => [p.job, p.count, fs.statSync(p.file).mtimeMs, p.at]));
   if (fs.existsSync(dest) && fs.existsSync(stamp) && fs.readFileSync(stamp, "utf8") === key) return dest;
   const tris: Buffer[] = [];
   for (const p of parts) {

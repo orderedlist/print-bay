@@ -152,7 +152,9 @@ export async function start(opts: StartOptions = {}) {
   // ---- plates: several of a model's parts printed at once ----
   /** Counts (job -> how many) checked against the model's parts: 3MF parts only, 0-20 of each, something on it. */
   const plateCounts = (modelId: string, counts: Record<string, unknown> = {}) => {
-    const parts = getModel(modelId).jobs.filter((j) => !j.plate).map((j) => getJob(j.name)).filter((j) => j.object);
+    // a 3MF's parts, or one-colour OpenSCAD and nurb jobs (slicer.ts renders each)
+    const parts = getModel(modelId).jobs.filter((j) => !j.plate).map((j) => getJob(j.name))
+      .filter((j) => j.object || (/\.(scad|py)$/.test(j.model) && !j.parts.length));
     const out: Record<string, number> = {};
     for (const [job, n] of Object.entries(counts)) {
       if (!parts.some((p) => p.name === job)) throw Object.assign(new Error(`${job} isn't a part of ${modelId}`), { statusCode: 400 });
