@@ -82,11 +82,12 @@ function plateMembers(job: Toml, file: string) {
   for (const [name, count] of Object.entries(job.plate as Record<string, number>)) {
     const member = byName.get(name);
     if (!member) throw fail(`${rel(file)}: no job named '${name}'`);
-    if (!String(member.model ?? "").endsWith(".3mf")) throw fail(`${rel(file)}: '${name}' isn't a part of a .3mf; plates hold those`);
+    if (!String(member.model ?? "").endsWith(".3mf") && !rendered(member)) throw fail(`${rel(file)}: '${name}' isn't a part of a .3mf or a one-colour OpenSCAD or nurb model; plates hold those`);
     if (Number(count) > 0) members.push([member, Number(count)]);
   }
   if (!members.length) throw fail(`${rel(file)}: the plate is empty`);
   const first = members[0][0];
+  if (members.some(([m]) => rendered(m) !== rendered(first))) throw fail(`${rel(file)}: a plate holds parts of a .3mf or rendered models, not both`);
   if (members.some(([m]) => !same(m.profiles, first.profiles))) throw fail(`${rel(file)}: the parts use different profiles; a plate needs them all the same`);
   const overrides: Toml[] = members.map(([m]) => m.overrides?.process ?? {});
   const shared: Toml = Object.fromEntries(Object.entries(overrides[0]).filter(([k, v]) => overrides.every((o) => same(o[k], v))));
@@ -99,6 +100,13 @@ function plateMembers(job: Toml, file: string) {
   job.model = first.model;
   job.overrides = { process: shared };
 }
+
+/** A one-colour OpenSCAD or nurb job: a plate renders it as an object of its own (renderPlate). */
+const rendered = (job: Toml) => /\.(scad|py)$/.test(String(job.model ?? "")) && !Object.keys(job.parts ?? {}).length;
+
+/** A plate part's process overrides that the plate doesn't share: they go on its object. */
+const ownOverrides = (member: Toml, shared: Toml) =>
+  Object.entries(member.overrides?.process ?? {}).filter(([k, v]) => !PLATE_WIDE.has(k) && !same(shared[k], v));
 
 /** Where a job's G-code goes for these options (the app's naming, see jobs.ts). */
 export function gcodeFor(job: Toml, o: SliceOptions = {}): string {
@@ -308,7 +316,7 @@ export function mergePlate(job: Toml, colors: string[], out: string, oneColor: b
     }
     obj = obj.replace(/(<component\b[^>]*?\bobjectid=)"(\d+)"/g, subId);
     settings = settings.replace(/(<part id=)"(\d+)"/g, subId);
-    const own = Object.entries(member.overrides?.process ?? {}).filter(([k, v]) => !PLATE_WIDE.has(k) && !same(shared[k], v));
+    const own = ownOverrides(member, shared);
     const extruder = oneColor ? 1 : colors.indexOf(hexFor(member.color)) + 1;
     for (let c = 0; c < count; c++) {
       const oid = String(nextId++);
@@ -344,6 +352,27 @@ export function mergePlate(job: Toml, colors: string[], out: string, oneColor: b
     + '    <metadata key="locked" value="false"/>\n' + instances.join("\n") + "\n  </plate>\n</config>\n");
   fs.writeFileSync(dest, zipSync(zout, STORE));
   return [dest, 1];
+}
+
+/**
+ * A plate of OpenSCAD or nurb jobs: each part rendered with its own parameters, then laid out
+ * as objects of their own, each on the filament of its colour and carrying the process overrides
+ * it doesn't share with the rest of the plate (say a flow test's print_flow_ratio).
+ */
+async function renderPlate(job: Toml, colors: string[], out: string, oneColor: boolean, log: Log): Promise<string> {
+  const objs: parts3mf.PlateObject[] = [];
+  for (const [i, [member, count]] of (job.members as [Toml, number][]).entries()) {
+    const src = path.join(DATA, member.model);
+    if (!fs.existsSync(src)) throw fail(`Missing file: ${rel(src)}`);
+    const stl = path.join(out, `part-${i + 1}.stl`);
+    if (src.endsWith(".scad")) await renderScad(src, stl, member.scad ?? {}, log);
+    else await renderNurb(src, stl, member.params ?? {}, log);
+    const settings = Object.fromEntries(ownOverrides(member, job.overrides.process).map(([k, v]) => [k, String(v)]));
+    const extruder = oneColor ? 1 : colors.indexOf(hexFor(String(member.color))) + 1;
+    const name = String(member.label ?? member.name);
+    for (let c = 0; c < count; c++) objs.push({ name: count > 1 ? `${name} ${c + 1}` : name, stl, extruder, settings });
+  }
+  return parts3mf.writeObjects(objs, path.join(out, "model.3mf"), !oneColor && colors.length > 1);
 }
 
 // ---- slicing ----
@@ -392,6 +421,11 @@ export async function sliceJob(file: string, o: SliceOptions, log: Log): Promise
       }
       model = parts3mf.write(rendered, path.join(out, "model.3mf"), job.name, perPlate);
       if (!oneColor) [processFile, filaments] = multiFilament(processFile, p.filament, Object.values(parts).map(String), out, tower);
+    } else if (job.members && rendered(job.members[0][0])) {
+      let colors = [...new Set((job.members as [Toml, number][]).map(([m]) => hexFor(String(m.color))))];
+      model = await renderPlate(job, colors, out, oneColor, log);
+      colors = oneColor ? colors.slice(0, 1) : colors;
+      if (colors.length > 1) [processFile, filaments] = multiFilament(processFile, p.filament, colors, out, tower);
     } else if (ext === ".scad" || ext === ".py") {
       const stl = ext === ".scad"
         ? await renderScad(model, path.join(out, "model.stl"), job.scad ?? {}, log)
@@ -414,9 +448,11 @@ export async function sliceJob(file: string, o: SliceOptions, log: Log): Promise
       "--load-filaments", filaments.join(";"),
       "--slice", String(plate),
       ...(placed ? ["--arrange", "0", "--orient", "0"] : []),
-      // a plate's parts arrive where their own files put them; arrange spreads them out, all on plate 1
-      // (unasked, it moves each colour to a plate of its own)
-      ...(job.members ? ["--arrange", "1", "--orient", "0", "--allow-multicolor-oneplate"] : []),
+      // a plate of 3MF parts arrives where their own files put them; arrange spreads them out
+      // (a plate of rendered parts is already laid out), all on plate 1 (unasked, Orca moves
+      // each colour to a plate of its own)
+      ...(job.members && !placed ? ["--arrange", "1", "--orient", "0"] : []),
+      ...(job.members ? ["--allow-multicolor-oneplate"] : []),
       "--outputdir", out,
       model,
     ];

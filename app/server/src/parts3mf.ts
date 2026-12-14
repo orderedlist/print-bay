@@ -31,6 +31,28 @@ export function grid(w: number, d: number, tower = false, limit?: number): [numb
   return limit ? spots.slice(0, limit) : spots;
 }
 
+/**
+ * Centres for n w x d footprints in a squarish block in the middle of the bed, in reading order
+ * (back row first, left to right), so a set of test pieces sits together in sequence. If that
+ * block would cover the prime tower's corner, the nearest free spots of grid() instead.
+ */
+export function block(w: number, d: number, n: number, tower = false): [number, number][] {
+  const fit = (size: number) => Math.floor((BED - 2 * MARGIN + GAP) / (size + GAP));
+  const cols = Math.min(fit(w), Math.max(1, Math.round(Math.sqrt(n * (d + GAP) / (w + GAP)))));
+  const rows = Math.ceil(n / Math.max(cols, 1));
+  let spots: [number, number][] = [];
+  if (cols > 0 && rows <= fit(d)) {
+    const x0 = BED / 2 - (cols * (w + GAP) - GAP) / 2 + w / 2;
+    const y0 = BED / 2 + (rows * (d + GAP) - GAP) / 2 - d / 2;
+    for (let i = 0; i < n; i++) spots.push([x0 + (i % cols) * (w + GAP), y0 - Math.floor(i / cols) * (d + GAP)]);
+  }
+  if (!spots.length || (tower && spots.some(([x, y]) => x + w / 2 >= TOWER[0] && y + d / 2 >= TOWER[1]))) {
+    spots = grid(w, d, tower, n).sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+  }
+  if (spots.length < n) throw new Error(`Only ${spots.length} of these fit on the bed, not ${n}.`);
+  return spots;
+}
+
 /** Vertices and triangles of a binary or ASCII STL, with shared vertices merged. */
 export function readStl(file: string): { verts: Vec[]; tris: [number, number, number][] } {
   const data = fs.readFileSync(file);
@@ -72,6 +94,61 @@ function meshXml(verts: Vec[], tris: [number, number, number][], dx: number, dy:
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
+/** One object of a plate: a rendered STL, the filament it prints on and its own process settings. */
+export interface PlateObject { name: string; stl: string; extruder: number; settings: Record<string, string> }
+
+/**
+ * Separately rendered objects on one bed (a plate of OpenSCAD or nurb jobs), each an object of
+ * its own so Orca applies its filament and process settings (say print_flow_ratio) to it alone.
+ * They go in a grid sized for the largest, in the order given: back row first, left to right.
+ */
+export function writeObjects(objs: PlateObject[], dest: string, tower = false): string {
+  const meshes = objs.map((o) => {
+    const m = readStl(o.stl);
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const v of m.verts) for (let k = 0; k < 3; k++) {
+      if (v[k] < lo[k]) lo[k] = v[k];
+      if (v[k] > hi[k]) hi[k] = v[k];
+    }
+    if (lo[0] === Infinity) throw new Error(`${o.name} rendered empty: nothing to slice.`);
+    return { ...o, ...m, lo, hi };
+  });
+  const w = Math.max(...meshes.map((m) => m.hi[0] - m.lo[0]));
+  const d = Math.max(...meshes.map((m) => m.hi[1] - m.lo[1]));
+  const spots = block(w, d, meshes.length, tower);
+  const n = meshes.length;
+  const objects = meshes.map((m, i) => `<object id="${i + 1}" type="model">`
+    + `${meshXml(m.verts, m.tris, -(m.lo[0] + m.hi[0]) / 2, -(m.lo[1] + m.hi[1]) / 2, -m.lo[2])}</object>`).join("")
+    + meshes.map((_, i) => `<object id="${n + i + 1}" type="model"><components><component objectid="${i + 1}"/></components></object>`).join("");
+  const items = meshes.map((_, i) =>
+    `<item objectid="${n + i + 1}" transform="1 0 0 0 1 0 0 0 1 ${spots[i][0].toFixed(3)} ${spots[i][1].toFixed(3)} 0" printable="1"/>`).join("");
+  const model = '<?xml version="1.0" encoding="UTF-8"?>'
+    + '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
+    + `<resources>${objects}</resources><build>${items}</build></model>`;
+  const settings = '<?xml version="1.0" encoding="UTF-8"?><config>'
+    + meshes.map((m, i) => `<object id="${n + i + 1}"><metadata key="name" value="${esc(m.name)}"/>`
+      + `<metadata key="extruder" value="${m.extruder}"/>`
+      + Object.entries(m.settings).map(([k, v]) => `<metadata key="${esc(k)}" value="${esc(v)}"/>`).join("")
+      + `<part id="${i + 1}" subtype="normal_part"><metadata key="name" value="${esc(m.name)}"/>`
+      + `<metadata key="extruder" value="${m.extruder}"/></part></object>`).join("")
+    + "</config>";
+  fs.writeFileSync(dest, zipSync(files(model, settings), { level: 0 }));
+  return dest;
+}
+
+/** The members of a 3MF holding one model and its settings. */
+function files(model: string, settings: string) {
+  return {
+    "[Content_Types].xml": strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+      + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      + '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'),
+    "_rels/.rels": strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'),
+    "3D/3dmodel.model": strToU8(model),
+    "Metadata/model_settings.config": strToU8(settings),
+  };
+}
+
 /**
  * parts: [part name, STL path, extruder number from 1] -> a 3MF at dest.
  * `copies` > 1 lays that many on the bed in a grid, as objects sharing the part meshes.
@@ -111,14 +188,6 @@ export function write(parts: [string, string, number][], dest: string, name = "m
     + parents.map((p, k) => `<object id="${p}"><metadata key="name" value="${esc(name)}${spots.length > 1 ? ` ${k + 1}` : ""}"/>`
       + `<metadata key="extruder" value="${meshes[0].extruder}"/>${partSettings}</object>`).join("")
     + "</config>";
-  fs.writeFileSync(dest, zipSync({
-    "[Content_Types].xml": strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-      + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-      + '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'),
-    "_rels/.rels": strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-      + '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'),
-    "3D/3dmodel.model": strToU8(model),
-    "Metadata/model_settings.config": strToU8(settings),
-  }, { level: 0 })); // a scratch file for OrcaSlicer: no need to compress
+  fs.writeFileSync(dest, zipSync(files(model, settings), { level: 0 })); // a scratch file for OrcaSlicer: no need to compress
   return dest;
 }
