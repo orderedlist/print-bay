@@ -11,6 +11,7 @@ import { meshFor } from "./mesh.js";
 import { findThumb, saveThumb } from "./thumbs.js";
 import { gzipped } from "./gzip.js";
 import { deleteModel, renameModel } from "./library.js";
+import * as folders from "./folders.js";
 import { isNozzle, setNozzle, getNozzle, type Nozzle } from "./nozzle.js";
 import { checkModel } from "./modelchecks.js";
 import { toolpathsFor } from "./gcode.js";
@@ -104,8 +105,19 @@ export async function start(opts: StartOptions = {}) {
   }
 
   app.get("/api/rates", async () => rates());
-  app.get<{ Querystring: { printer?: string } }>("/api/models", async (req) =>
-    listModels(nozzleFor(req.query.printer)).map((m) => ({ ...m, jobs: m.jobs.map((j) => ({ ...j, slicing: isSlicing(j.name) })) })));
+  app.get<{ Querystring: { printer?: string } }>("/api/models", async (req) => {
+    const placed = folders.readFolders().models;
+    return listModels(nozzleFor(req.query.printer)).map((m) => ({ ...m, folder: placed[m.id] ?? null, jobs: m.jobs.map((j) => ({ ...j, slicing: isSlicing(j.name) })) }));
+  });
+  app.put<{ Params: { id: string }; Body: { folder?: string | null } }>("/api/models/:id/folder", async (req) => {
+    folders.moveModel(req.params.id, req.body?.folder ?? null);
+    return { ok: true };
+  });
+  app.get("/api/folders", async () => folders.readFolders().folders);
+  app.post<{ Body: { name?: string; parent?: string | null } }>("/api/folders", async (req) => folders.createFolder(req.body?.name, req.body?.parent ?? null));
+  app.patch<{ Params: { id: string }; Body: { name?: string; parent?: string | null } }>("/api/folders/:id", async (req) =>
+    folders.updateFolder(req.params.id, { name: req.body?.name, parent: req.body?.parent }));
+  app.delete<{ Params: { id: string } }>("/api/folders/:id", async (req) => { folders.deleteFolder(req.params.id); return { ok: true }; });
   app.post<{ Params: { id: string }; Body: { name?: string } }>("/api/models/:id/rename", async (req) => renameModel(req.params.id, String(req.body?.name ?? "")));
   app.delete<{ Params: { id: string } }>("/api/models/:id", async (req) => deleteModel(req.params.id));
   app.get<{ Params: { id: string }; Querystring: { job?: string } }>("/api/models/:id/mesh", async (req, reply) => {
@@ -207,8 +219,9 @@ export async function start(opts: StartOptions = {}) {
   // ---- Claude agents ----
   app.addContentTypeParser(/^image\//, { parseAs: "buffer", bodyLimit: 15 * 1024 * 1024 }, (_req, body, done) => done(null, body));
   app.addContentTypeParser("model/3mf", { parseAs: "buffer", bodyLimit: 200 * 1024 * 1024 }, (_req, body, done) => done(null, body));
-  app.post<{ Body: { kind: "edit" | "new"; modelId?: string } }>("/api/agent", async (req) =>
-    agent.createSession(req.body.kind === "new" ? "new" : "edit", req.body.modelId));
+  app.post<{ Body: { kind: "edit" | "new"; modelId?: string; folder?: string | null } }>("/api/agent", async (req) =>
+    agent.createSession(req.body.kind === "new" ? "new" : "edit", req.body.modelId, req.body.folder ?? null));
+  app.put<{ Params: { id: string }; Body: { folder?: string | null } }>("/api/agent/:id/folder", async (req) => agent.setFolder(req.params.id, req.body?.folder ?? null));
   app.get<{ Params: { id: string } }>("/api/agent/:id", async (req) => agent.getSession(req.params.id));
   app.get<{ Params: { id: string } }>("/api/models/:id/agent", async (req) => agent.latestFor(req.params.id));
   app.post<{ Params: { id: string }; Body: { text: string; uploads?: string[] } }>("/api/agent/:id/messages", async (req) =>

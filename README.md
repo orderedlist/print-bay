@@ -21,6 +21,7 @@ In the library:
 models/<name>/      downloaded .3mf/.stl/.scad + SOURCE.md (link, license)
 jobs/<name>.toml    model + profiles + copy count
 plates/<name>.toml  several jobs' parts printed at once
+folders.json        the library's folders and which model is in each (only a view: models stay in models/)
 profiles/, costs.toml, gcode/ (sliced output, not committed)
 ```
 
@@ -126,7 +127,8 @@ the model's top-level variables (passed as `-D`), e.g. `rows = "2"`.
 ## Print Bay app
 
 A Node/TypeScript app over the same files and printer: live camera and status,
-pause/resume/cancel, the model library with 3D previews and toolpath x-ray,
+pause/resume/cancel, the model library with 3D previews and toolpath x-ray
+(in folders you drag models into),
 OpenSCAD parameter editing with re-slicing, and printing with a copy queue
 (each later copy waits for you to confirm the bed is clear).
 

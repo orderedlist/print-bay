@@ -12,6 +12,7 @@ import { publish } from "./events.js";
 import { importThreemf } from "./mesh.js";
 import { listJobs } from "./jobs.js";
 import { checkModel } from "./modelchecks.js";
+import { moveModel, readFolders } from "./folders.js";
 
 export type Entry =
   | { role: "user"; text: string; uploads: string[] }
@@ -29,6 +30,7 @@ export interface AgentSession {
   claudeSessionId: string | null;
   transcript: Entry[];
   running: boolean;
+  folder?: string | null; // a new model goes in this folder once it's named
   queue?: Queued[]; // follow-ups sent while Claude works: the next turn, all together, once this one ends
   turns: number;
   cost: number;
@@ -111,16 +113,33 @@ function jobFiles(modelId: string): string[] {
   return [...new Set([...own, `jobs/${modelId}.toml`, `jobs/${modelId}-*.toml`])];
 }
 
-export function createSession(kind: "edit" | "new", modelId?: string): AgentSession {
+export function createSession(kind: "edit" | "new", modelId?: string, folder: string | null = null): AgentSession {
   if (kind === "edit") {
     if (!modelId || !fs.existsSync(path.join(DATA, "models", modelId))) throw fail("No such model", 404);
   }
   const s: AgentSession = {
     id: randomUUID(), kind, modelId: kind === "edit" ? modelId! : null, job: kind === "edit" ? jobFor(modelId!) : null,
     claudeSessionId: null, transcript: [], running: false, turns: 0, cost: 0, createdAt: Date.now(),
+    folder: kind === "new" ? checkFolder(folder) : null,
   };
   sessions.set(s.id, s);
   save(s);
+  return s;
+}
+
+function checkFolder(folder: string | null | undefined): string | null {
+  if (!folder) return null;
+  if (!readFolders().folders.some((f) => f.id === folder)) throw fail("No such folder", 404);
+  return folder;
+}
+
+/** Choose the folder a new model goes in, before it's named. */
+export function setFolder(id: string, folder: string | null): AgentSession {
+  const s = getSession(id);
+  s.folder = checkFolder(folder);
+  if (s.kind === "new" && s.modelId) moveModel(s.modelId, s.folder);
+  save(s);
+  emit(s, true);
   return s;
 }
 
@@ -458,6 +477,7 @@ export function send(id: string, text: string, uploads: string[] = [], shown?: s
         snapshot(s, s.turns); // before the folder exists, so undoing this turn removes it
         fs.mkdirSync(path.join(DATA, "models", s.modelId));
         fs.writeFileSync(path.join(DATA, "models", s.modelId, "SOURCE.md"), `# ${name}\n\n- Being designed in Print Bay with Claude.\n`);
+        if (s.folder) try { moveModel(s.modelId, s.folder); } catch { /* the folder was deleted meanwhile: top level */ }
       } catch (err) {
         s.modelId = null;
         s.turns--;

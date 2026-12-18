@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useCurrentPrinter, useLive, useModels, useRepos, useSettings } from "./api";
+import { useCurrentPrinter, useFolders, useLive, useModels, useRepos, useSettings } from "./api";
 import { Camera } from "./components/Camera";
 import { ICONS, Toolbar } from "./components/Toolbar";
 import { ChangesPanel } from "./screens/ChangesPanel";
@@ -45,6 +45,7 @@ export function App() {
   const updateReady = live.update?.state === "ready";
   // slices are per nozzle, and each printer has its own: a printer with another nozzle refetches
   const models = useModels(live.modelsVersion, printer?.id ?? null);
+  const folders = useFolders(live.modelsVersion) ?? [];
   const [repos, setRepos] = useRepos(live.modelsVersion);
   const changed = repos?.reduce((n, r) => n + r.changes.length, 0) ?? 0;
   const [settings, setSettings] = useSettings();
@@ -111,7 +112,7 @@ export function App() {
         ) : route.left === "printer" ? (
           <Camera key={printer?.id} camera={printer?.camera ?? null} openSettings={() => go("/settings")} />
         ) : selected ? (
-          <ModelWorkspace key={selected.id} model={selected} live={live} printer={printer} pickPrinter={pickPrinter} caps={caps} tab={tab} setTab={setTab}
+          <ModelWorkspace key={selected.id} model={selected} folders={folders} live={live} printer={printer} pickPrinter={pickPrinter} caps={caps} tab={tab} setTab={setTab}
             jobName={parts[selected.id] ?? null} setJobName={(job) => setParts((p) => ({ ...p, [selected.id]: job }))} theme={theme} toggleTheme={toggleTheme}
             shift={shift} inspectorSlot={inspectorSlot} close={() => go("/models")} openModel={openModel} goPrinter={() => go("/printer")} newModel={() => go("/create")} toast={toast} />
         ) : (
@@ -149,7 +150,7 @@ export function App() {
 
       <div className="inspector-slot" ref={setInspectorSlot} />
       {creating && (
-        <CreatePanel live={live} close={() => go("/models")} toast={toast}
+        <CreatePanel live={live} folders={folders} close={() => go("/models")} toast={toast}
           created={(id) => { setTab("claude"); openModel(id); }} />
       )}
 
@@ -195,7 +196,7 @@ export function App() {
           ) : route.left === "changes" ? (
             repos ? <ChangesPanel repos={repos} setRepos={setRepos} toast={toast} /> : <div className="sec muted">Loading…</div>
           ) : (
-            <ModelsPanel ref={search} models={models} selected={selectedId} open={openModel} create={caps.claude ? () => go("/create") : null} />
+            <ModelsPanel ref={search} models={models} folders={folders} toast={toast} selected={selectedId} open={openModel} create={caps.claude ? () => go("/create") : null} />
           )}
         </div>
       </aside>

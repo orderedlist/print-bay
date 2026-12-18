@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { api, useAgentSession, type Live } from "../api";
 import { AgentPanel } from "../components/AgentPanel";
+import { FolderPicker } from "../components/FolderPicker";
 import { ICONS } from "../components/Toolbar";
-import type { AgentSession } from "../types";
+import type { AgentSession, Folder } from "../types";
 
 const KEY = "printbay.newModelSession";
+const FOLDER_KEY = "printbay.newModelFolder"; // the folder picked last time
 
 // Starting points for a first request: each states what it's for and what it must fit.
 const STARTERS = [
@@ -25,6 +27,7 @@ function remember(id: string) {
 
 interface Props {
   live: Live;
+  folders: Folder[];
   close: () => void;
   /** The first message named and created the model: open it, chat and all. */
   created: (modelId: string) => void;
@@ -35,7 +38,7 @@ interface Props {
  * "Create with Claude", in the inspector's place. The first message names the
  * model and creates it; from then on the chat lives in that model's Claude tab.
  */
-export function CreatePanel({ live, close, created, toast }: Props) {
+export function CreatePanel({ live, folders, close, created, toast }: Props) {
   const [id, setId] = useState<string | null>(null);
   const session = useAgentSession(id, live);
 
@@ -44,12 +47,25 @@ export function CreatePanel({ live, close, created, toast }: Props) {
       try {
         const previous = stored();
         let s = previous ? await api<AgentSession>(`/api/agent/${previous}`).catch(() => null) : null;
-        if (!s || s.modelId || s.turns) s = await api<AgentSession>("/api/agent", { method: "POST", json: { kind: "new" } });
+        let folder: string | null = null;
+        try { folder = localStorage.getItem(FOLDER_KEY); } catch { /* private mode */ }
+        if (!s || s.modelId || s.turns) {
+          s = await api<AgentSession>("/api/agent", { method: "POST", json: { kind: "new", folder } })
+            .catch(() => api<AgentSession>("/api/agent", { method: "POST", json: { kind: "new" } })); // that folder's gone
+        }
         remember(s.id);
         setId(s.id);
       } catch (e) { toast((e as Error).message, true); }
     })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pickFolder = async (folder: string | null) => {
+    if (!id) return;
+    try {
+      await api(`/api/agent/${id}/folder`, { method: "PUT", json: { folder } });
+      try { if (folder) localStorage.setItem(FOLDER_KEY, folder); else localStorage.removeItem(FOLDER_KEY); } catch { /* private mode */ }
+    } catch (e) { toast((e as Error).message, true); }
+  };
 
   useEffect(() => { if (session?.modelId) created(session.modelId); }, [session?.modelId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -68,6 +84,14 @@ export function CreatePanel({ live, close, created, toast }: Props) {
         </div>
       </div>
       <div className="panel-body" style={{ display: "flex", flexDirection: "column" }}>
+        {session && (
+          <div className="sec" style={{ paddingTop: 10, paddingBottom: 10 }}>
+            <div className="folder-field" style={{ marginTop: 0 }}>
+              <label htmlFor="new-model-folder">Folder</label>
+              <FolderPicker id="new-model-folder" folders={folders} value={session.folder ?? null} onChange={pickFolder} toast={toast} disabled={!!session.modelId} />
+            </div>
+          </div>
+        )}
         {session ? (
           <AgentPanel session={session} toast={toast} allowUploads starters={session.transcript.length ? undefined : STARTERS}
             placeholder="Describe what it's for and what it has to fit…"

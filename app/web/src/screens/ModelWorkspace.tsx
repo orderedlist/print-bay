@@ -3,11 +3,12 @@ import { createPortal } from "react-dom";
 import type * as THREE from "three";
 import { api, colorName, duration, inches, kindLabel, money, title, useAgentSession, type Live } from "../api";
 import { AgentPanel } from "../components/AgentPanel";
+import { FolderPicker } from "../components/FolderPicker";
 import { ModelViewer, SEVERITY_COLORS, type ViewAvailability, type ViewMode } from "../components/ModelViewer";
 import { Params } from "../components/Params";
 import { ICONS, Toolbar, type Action } from "../components/Toolbar";
 import type { Theme } from "../theme";
-import { IDLE_STATES, type AgentSession, type Caps, type CheckReport, MATERIAL_NAMES, type Material, type Model, type Printer, type ScadParam, slotName } from "../types";
+import { IDLE_STATES, type AgentSession, type Caps, type CheckReport, type Folder, MATERIAL_NAMES, type Material, type Model, type Printer, type ScadParam, slotName } from "../types";
 import { plateFit } from "../plate";
 import { PrinterSwitch, printerSummary, stateLabel } from "./PrinterPanel";
 
@@ -62,6 +63,7 @@ function Section({ icon, label, open, toggle, children, extra, action }: {
 
 interface Props {
   model: Model;
+  folders: Folder[];
   live: Live;
   printer: Printer | null; // the one to print on
   pickPrinter: (id: string) => void;
@@ -85,7 +87,7 @@ interface Props {
 }
 
 /** A selected model: on the stage, with the bottom toolbar and the inspector beside it. */
-export function ModelWorkspace({ model, live, printer, pickPrinter, caps, tab, setTab, theme, toggleTheme, shift, inspectorSlot, close, openModel, goPrinter, newModel, toast, jobName, setJobName }: Props) {
+export function ModelWorkspace({ model, folders, live, printer, pickPrinter, caps, tab, setTab, theme, toggleTheme, shift, inspectorSlot, close, openModel, goPrinter, newModel, toast, jobName, setJobName }: Props) {
   // ---- renaming and deleting the model ----
   const [newName, setNewName] = useState<string | null>(null); // the name being typed, while renaming
   const [removing, setRemoving] = useState(false); // the delete dialog is open
@@ -397,6 +399,13 @@ export function ModelWorkspace({ model, live, printer, pickPrinter, caps, tab, s
               </span>
             </>}
           </div>
+          {newName === null && (
+            <div className="folder-field">
+              <label htmlFor="model-folder">Folder</label>
+              <FolderPicker id="model-folder" folders={folders} value={model.folder} toast={toast}
+                onChange={(folder) => api(`/api/models/${encodeURIComponent(model.id)}/folder`, { method: "PUT", json: { folder } }).then(() => {}, (e: Error) => toast(e.message, true))} />
+            </div>
+          )}
           {partGroups && (
             <div className="parts" role="radiogroup" aria-label="Part to print">
               {partGroups.map((g) => {
