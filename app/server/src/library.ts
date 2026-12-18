@@ -9,6 +9,7 @@ import { getModel, listJobs } from "./jobs.js";
 import { getQueue, renameJobInQueue } from "./printing.js";
 import { isSlicing } from "./slice.js";
 import { busyWith, modelRenamed, slugify } from "./agent.js";
+import * as folders from "./folders.js";
 
 const abs = (...p: string[]) => path.join(DATA, ...p);
 const fail = (message: string, statusCode = 400) => Object.assign(new Error(message), { statusCode });
@@ -81,6 +82,7 @@ export function renameModel(id: string, name: string): { id: string } {
   const source = abs("models", to, "SOURCE.md");
   if (fs.existsSync(source)) fs.writeFileSync(source, fs.readFileSync(source, "utf8").replace(/^# .*$/m, `# ${name.trim()}`));
   modelRenamed(id, to, renamed);
+  folders.modelRenamed(id, to);
   publish("models", null);
   return { id: to };
 }
@@ -120,6 +122,7 @@ export function deleteModel(id: string): { trashed: string } {
   for (const job of own) for (const f of slicesOf(job, all)) fs.rmSync(abs("gcode", f), { force: true });
   const thumbs = path.join(CACHE, "thumbs");
   if (fs.existsSync(thumbs)) for (const f of fs.readdirSync(thumbs)) if (f.startsWith(`${id}.`)) fs.rmSync(path.join(thumbs, f), { force: true });
+  folders.modelRenamed(id, null);
   publish("models", null);
   return { trashed: dest };
 }

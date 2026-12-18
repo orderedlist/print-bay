@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AgentSession, Model, Printer, QueueState, Repo, SettingsView, SliceEvent, UpdateStatus } from "./types";
+import type { AgentSession, Folder, Model, Printer, QueueState, Repo, SettingsView, SliceEvent, UpdateStatus } from "./types";
 
 export async function api<T = unknown>(path: string, init?: RequestInit & { json?: unknown }): Promise<T> {
   const { json, ...rest } = init ?? {};
@@ -58,6 +58,13 @@ export function useModels(version: number, printer: string | null): Model[] | nu
     api<Model[]>(`/api/models${printer ? `?printer=${encodeURIComponent(printer)}` : ""}`).then(setModels).catch(() => setModels([]));
   }, [version, printer]);
   return models;
+}
+
+/** The library's folders, refetched with the models. */
+export function useFolders(version: number): Folder[] | null {
+  const [folders, setFolders] = useState<Folder[] | null>(null);
+  useEffect(() => { api<Folder[]>("/api/folders").then(setFolders).catch(() => setFolders([])); }, [version]);
+  return folders;
 }
 
 /** The library's git repo: refetched when files change, the window regains focus, or `set` is called after an action. */

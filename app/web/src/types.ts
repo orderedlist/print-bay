@@ -45,7 +45,10 @@ export interface ModelJob {
   oneColor: Record<Material, { stats: Stats | null; stale: boolean }> | null; // a multi-colour job sliced for one spool
 }
 
-export interface Model { id: string; file: string | null; kind: string | null; meshKey: string; source: string; jobs: ModelJob[] }
+export interface Model { id: string; file: string | null; kind: string | null; meshKey: string; source: string; jobs: ModelJob[]; folder: string | null }
+
+/** A library folder: only a view, models stay in models/<id>. */
+export interface Folder { id: string; name: string; parent: string | null }
 
 export interface ScadParam { name: string; default: string; value: string; comment: string }
 
@@ -81,6 +84,7 @@ export interface AgentSession {
   claudeSessionId: string | null;
   transcript: AgentEntry[];
   running: boolean;
+  folder?: string | null; // where a new model goes once it's named
   queue?: { id: string; text: string; uploads: string[] }[]; // follow-ups waiting for this turn to end
   turns: number;
   cost: number;
