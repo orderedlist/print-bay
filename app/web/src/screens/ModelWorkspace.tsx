@@ -521,13 +521,13 @@ export function ModelWorkspace({ model, folders, live, printer, pickPrinter, cap
                   {outside && <div className="faint" style={{ fontSize: 12 }}>
                     {multi && !oneColor ? "The outside spool can only feed a one-colour print: pick it for every part." : "It prints whatever is loaded in the toolhead: load the outside spool on the printer's screen first (unloading the CFS)."}
                   </div>}
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span style={{ flexGrow: 1 }}>Material</span>
-                    <div className="seg seg-sm" role="radiogroup" aria-label="Material" style={{ flex: "none" }}
+                  <div className="parts-row">
+                    <span style={{ fontSize: 13 }}>Material</span>
+                    <div className="seg seg-sm" role="radiogroup" aria-label="Material"
                       title={perPlate > 1 ? "Only PLA is set up for several to a plate" : undefined}>
                       {(Object.keys(MATERIAL_NAMES) as Material[]).map((m) => (
                         <button key={m} role="radio" aria-checked={material === m} disabled={perPlate > 1 && m !== "pla"}
-                          onClick={() => setMaterialPick(m)} style={{ padding: "0 10px" }}>{MATERIAL_NAMES[m]}</button>
+                          onClick={() => setMaterialPick(m)}>{MATERIAL_NAMES[m]}</button>
                       ))}
                     </div>
                   </div>
