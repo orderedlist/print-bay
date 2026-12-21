@@ -6,7 +6,11 @@ import path from "node:path";
 import type { Material } from "./jobs.js";
 
 /** Creality filament ids (Orca's filament_id; the CFS reports them as material_type) that aren't plain PLA. */
-const MATERIAL_IDS: Record<string, Material> = { "17001": "wood", "00002": "silk", "05001": "silk" }; // CR-Wood; Generic PLA-Silk, CR-Silk
+const MATERIAL_IDS: Record<string, Material> = {
+  "17001": "wood", // CR-Wood
+  "00002": "silk", "05001": "silk", // Generic PLA-Silk, CR-Silk
+  "00003": "petg", "06001": "petg", "06002": "petg", // Generic PETG, CR-PETG, Hyper PETG
+};
 
 /** The spool on the holder outside the CFS (the printer's filament_rack). */
 export const OUTSIDE = "EXT";
