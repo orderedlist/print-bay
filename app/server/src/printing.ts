@@ -150,6 +150,8 @@ export async function print(opts: {
   if (opts.material !== undefined && !isMaterial(opts.material)) throw fail(`Unknown material "${opts.material}"`);
   const material: Material = opts.material ?? slots.find((s) => s.material !== "pla")?.material ?? "pla";
   if (material !== "pla" && perPlate > 1) throw fail(`Several to a plate isn't set up for ${material} yet`);
+  // one filament profile slices the whole print, and PETG and PLA want different temperatures
+  if (new Set(feeds.map((s) => s.material === "petg")).size > 1) throw fail("PETG and PLA spools can't share a print: they print at different temperatures");
   if (job.plate && perPlate > 1) throw fail("A plate is laid out already; print more of it as copies");
   if (opts.startNow && !moonraker.IDLE_STATES.has(status.state))
     throw fail(`${target.name} is ${status.state}; add it to the queue instead`, 409);

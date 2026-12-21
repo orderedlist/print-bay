@@ -261,7 +261,9 @@ export function ModelWorkspace({ model, folders, live, printer, pickPrinter, cap
   // wood fill and silk slice with their own filament profiles; one copy to a plate only
   const outside = chosenAll.some((s) => s?.slot === "EXT");
   const spoolMaterial: Material = chosenAll.find((s) => s && s.material !== "pla")?.material ?? "pla";
-  const material: Material = perPlate > 1 ? "pla" : materialPick ?? spoolMaterial;
+  const material: Material = materialPick ?? spoolMaterial;
+  // several to a plate is set up for PLA only: pick PLA first, rather than slice another spool as PLA unasked
+  useEffect(() => { if (material !== "pla") setPerPlate(1); }, [material]);
   // every part from the same spool: it slices as one colour, with no swaps
   const oneColor = multi && !!chosen && new Set(chosenAll.map((s) => s!.slot)).size === 1;
   const sliced = oneColor ? job?.oneColor?.[material] : material === "pla" ? job : job?.materials[material];
@@ -547,10 +549,10 @@ export function ModelWorkspace({ model, folders, live, printer, pickPrinter, cap
                     <div className="step mono" role="group" aria-label="Copies on one plate">
                       <button onClick={() => setPerPlate(Math.max(1, perPlate - 1))} disabled={perPlate <= 1} aria-label="Fewer on the plate">−</button>
                       <b>{perPlate}</b>
-                      <button onClick={() => setPerPlate(Math.min(fit, perPlate + 1))} disabled={perPlate >= fit} aria-label="More on the plate">+</button>
+                      <button onClick={() => setPerPlate(Math.min(fit, perPlate + 1))} disabled={perPlate >= fit || material !== "pla"} aria-label="More on the plate">+</button>
                     </div>
-                    <button className="cta cta-sm" style={{ height: 30 }} disabled={perPlate === fit} onClick={() => setPerPlate(fit)}
-                      title={`As many as fit: ${fit}`}>Fill · {fit}</button>
+                    <button className="cta cta-sm" style={{ height: 30 }} disabled={perPlate === fit || material !== "pla"} onClick={() => setPerPlate(fit)}
+                      title={material === "pla" ? `As many as fit: ${fit}` : "Several to a plate is set up for PLA only"}>Fill · {fit}</button>
                   </div>
                 )}
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>

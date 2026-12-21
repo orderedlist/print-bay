@@ -12,7 +12,7 @@ import { gcodeFor, loadJob, sliceJob, stopPrograms, type SliceOptions } from "./
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => { stopPrograms(); process.exit(1); });
 
 const args = process.argv.slice(2);
-const usage = "usage: scripts/slice <job.toml> [--per-plate N] [--material M] [--nozzle 0.6] [--one-color] [--path-only]";
+const usage = `usage: scripts/slice <job.toml> [--per-plate N] [--material ${MATERIALS.join("|")}] [--nozzle 0.6] [--one-color] [--path-only]`;
 const opts: SliceOptions = {};
 let file: string | null = null;
 let pathOnly = false;
