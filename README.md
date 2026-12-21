@@ -81,6 +81,13 @@ nozzle. Creality has no filament id for it, so pick **Stone** in the app (or
 layer is a thin ring on its own, like the succulent pots' bases, also wants a
 brim in its job (`brim_type = "outer_only"`, `brim_width = "5"`).
 
+PETG uses `profiles/k2-petg.json`, Orca's "Generic PETG @K2-all" flattened
+from its parents: 250 °C, a 70 °C bed, 40–90% part fan (off for the first
+three layers) and flow capped at 12 mm³/s. The textured plate needs no glue.
+`--material petg` writes `gcode/<job>-petg.gcode`, and the app picks PETG when
+the slot is set to Generic PETG, CR-PETG or Hyper PETG (not the CF or GF
+blends, which want a hardened nozzle).
+
 For a 0.6 mm nozzle, `run.py --nozzle 0.6` slices with
 `profiles/k2-machine-0.6.json` (Orca's "Creality K2 0.6 nozzle", with the same
 purge-line edit) and lays `profiles/k2-nozzle-0.6.json` over the job's process:

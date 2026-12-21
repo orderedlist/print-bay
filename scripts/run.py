@@ -164,7 +164,7 @@ def main():
     ap.add_argument("--copies", type=int)
     ap.add_argument("--color")
     ap.add_argument("--per-plate", type=int, default=1, help="lay this many out on the bed at once")
-    ap.add_argument("--material", help="slice for this filament instead of PLA (wood, silk)")
+    ap.add_argument("--material", help="slice for this filament instead of PLA (see scripts/slice for the list)")
     ap.add_argument("--nozzle", help="slice for this nozzle (mm) instead of the stock 0.4 (0.6)")
     ap.add_argument("--one-color", action="store_true", help="a multi-colour job all from one spool (--color)")
     a = ap.parse_args()

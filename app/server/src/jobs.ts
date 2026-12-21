@@ -43,14 +43,17 @@ export interface Stats { time: string; seconds: number; grams: number; cost: Cos
  * What a spool is made of, as far as slicing cares: plain PLA uses the job's own filament
  * profile; the others swap in their own (MATERIAL_PROFILES below; slicer.ts swaps them in).
  */
-export type Material = "pla" | "wood" | "silk" | "stone";
+export type Material = "pla" | "wood" | "silk" | "stone" | "petg";
 export type OtherMaterial = Exclude<Material, "pla">;
 export const MATERIAL_PROFILES: Record<OtherMaterial, string> = {
   wood: "profiles/k2-wood.json", silk: "profiles/k2-silk.json",
   // stone-filled PLA: a hotter bed (60 C first layer, 55 after) and 225 C first layer so it grips, flow capped at 12 mm3/s
   stone: "profiles/k2-stone.json",
+  // Orca's Generic PETG @K2: 250 C, a 70 C bed, less fan and flow capped at 12 mm3/s
+  petg: "profiles/k2-petg.json",
 };
 const OTHER_MATERIALS = Object.keys(MATERIAL_PROFILES) as OtherMaterial[];
+export const MATERIALS: Material[] = ["pla", ...OTHER_MATERIALS];
 export const isMaterial = (m: unknown): m is Material => m === "pla" || (typeof m === "string" && m in MATERIAL_PROFILES);
 
 export interface ModelJob {
@@ -64,7 +67,7 @@ export interface ModelJob {
   stale: boolean; // model, job or profiles changed since the last slice
   plates: { perPlate: number; stats: Stats | null; stale: boolean }[]; // sliced with several to a plate
   plate: { job: string; count: number }[] | null; // a plate of the model's parts: what's on it
-  materials: Record<OtherMaterial, { stats: Stats | null; stale: boolean }>; // sliced for a wood-fill, silk or stone spool
+  materials: Record<OtherMaterial, { stats: Stats | null; stale: boolean }>; // sliced for each material but PLA
   oneColor: Record<Material, { stats: Stats | null; stale: boolean }> | null; // a multi-colour job sliced for one spool
 }
 
@@ -284,7 +287,7 @@ export function listModels(nozzle: Nozzle = STOCK): Model[] {
           materials: Object.fromEntries(OTHER_MATERIALS.map((m) => [m, { stats: gcodeStats(j.name, r, 1, m, false, nozzle), stale: isStale(j, 1, m, false, nozzle) }])) as ModelJob["materials"],
           plate: j.plate ?? null,
           oneColor: j.parts.length > 1
-            ? Object.fromEntries((["pla", ...OTHER_MATERIALS] as Material[]).map((m) => [m, { stats: gcodeStats(j.name, r, 1, m, true, nozzle), stale: isStale(j, 1, m, true, nozzle) }])) as ModelJob["oneColor"]
+            ? Object.fromEntries(MATERIALS.map((m) => [m, { stats: gcodeStats(j.name, r, 1, m, true, nozzle), stale: isStale(j, 1, m, true, nozzle) }])) as ModelJob["oneColor"]
             : null,
         })),
       };
