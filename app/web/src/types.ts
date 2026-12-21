@@ -2,7 +2,14 @@
 
 /** What a spool is made of, as far as slicing cares (the printer's setting for the slot). */
 export type Material = "pla" | "wood" | "silk" | "stone" | "petg";
-export const MATERIAL_NAMES: Record<Material, string> = { pla: "PLA", wood: "Wood", silk: "Silk", stone: "Stone", petg: "PETG" };
+/** In the Material picker's order. */
+export const MATERIAL_NAMES: Record<Material, string> = { pla: "PLA", petg: "PETG", silk: "Silk", wood: "Wood", stone: "Stone" };
+export const MATERIAL_NOTES: Record<Exclude<Material, "pla">, string> = {
+  petg: "PETG: 250 °C, a 70 °C bed, less fan, flow capped at 12 mm³/s.",
+  silk: "Silk: flow capped at 10 mm³/s, so walls print slower and keep their sheen.",
+  wood: "Wood fill: 210 °C, slower walls and longer retraction, so it strings less.",
+  stone: "Stone fill: a 60 °C bed and 225 °C for the first layer so it grips, flow capped at 12 mm³/s. Use a 0.6 mm nozzle.",
+};
 /** A spool the printer reports: a CFS slot (T1A..T4D), or "EXT", the holder outside it (remain unknown). */
 export interface Slot { slot: string; tool: number; color: string; remain: number | null; material: Material }
 export const slotName = (slot: string) => (slot === "EXT" ? "outside spool" : slot);
@@ -40,7 +47,7 @@ export interface ModelJob {
   stale: boolean;
   slicing: boolean;
   plates: { perPlate: number; stats: Stats | null; stale: boolean }[]; // slices with several on one plate
-  materials: Record<Exclude<Material, "pla">, { stats: Stats | null; stale: boolean }>; // sliced for a wood-fill, silk, stone or PETG spool
+  materials: Record<Exclude<Material, "pla">, { stats: Stats | null; stale: boolean }>; // sliced for each material but PLA
   plate: { job: string; count: number }[] | null; // a plate of the model's parts: what's on it
   oneColor: Record<Material, { stats: Stats | null; stale: boolean }> | null; // a multi-colour job sliced for one spool
 }

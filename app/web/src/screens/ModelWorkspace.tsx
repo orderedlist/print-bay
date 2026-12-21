@@ -8,7 +8,7 @@ import { ModelViewer, SEVERITY_COLORS, type ViewAvailability, type ViewMode } fr
 import { Params } from "../components/Params";
 import { ICONS, Toolbar, type Action } from "../components/Toolbar";
 import type { Theme } from "../theme";
-import { IDLE_STATES, type AgentSession, type Caps, type CheckReport, type Folder, MATERIAL_NAMES, type Material, type Model, type Printer, type ScadParam, slotName } from "../types";
+import { IDLE_STATES, type AgentSession, type Caps, type CheckReport, type Folder, MATERIAL_NAMES, MATERIAL_NOTES, type Material, type Model, type Printer, type ScadParam, slotName } from "../types";
 import { plateFit } from "../plate";
 import { PrinterSwitch, printerSummary, stateLabel } from "./PrinterPanel";
 
@@ -524,22 +524,16 @@ export function ModelWorkspace({ model, folders, live, printer, pickPrinter, cap
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                     <span style={{ flexGrow: 1 }}>Material</span>
                     <div className="seg seg-sm" role="radiogroup" aria-label="Material" style={{ flex: "none" }}
-                      title={perPlate > 1 ? "Wood, silk, stone and PETG are set up for one to a plate" : undefined}>
-                      {(["pla", "petg", "silk", "wood", "stone"] as const).map((m) => (
+                      title={perPlate > 1 ? "Only PLA is set up for several to a plate" : undefined}>
+                      {(Object.keys(MATERIAL_NAMES) as Material[]).map((m) => (
                         <button key={m} role="radio" aria-checked={material === m} disabled={perPlate > 1 && m !== "pla"}
                           onClick={() => setMaterialPick(m)} style={{ padding: "0 10px" }}>{MATERIAL_NAMES[m]}</button>
                       ))}
                     </div>
                   </div>
                   {material !== "pla" && <div className="faint" style={{ fontSize: 12 }}>
-                    {material === "wood"
-                      ? "Wood fill: 210 °C, slower walls and longer retraction, so it strings less."
-                      : material === "stone"
-                        ? "Stone fill: a 60 °C bed and 225 °C for the first layer so it grips, flow capped at 12 mm³/s. Use a 0.6 mm nozzle."
-                        : material === "petg"
-                          ? "PETG: 250 °C, a 70 °C bed, less fan, flow capped at 12 mm³/s."
-                          : "Silk: flow capped at 10 mm³/s, so walls print slower and keep their sheen."}
-                    {materialPick && materialPick !== spoolMaterial ? "" : ` The printer has this spool set as ${material}.`}
+                    {MATERIAL_NOTES[material]}
+                    {materialPick && materialPick !== spoolMaterial ? "" : ` The printer has this spool set as ${MATERIAL_NAMES[material]}.`}
                   </div>}
                 </div>
               ) : <div className="muted">The printer reports no spools{status?.online ? "" : " (offline)"}.</div>}
